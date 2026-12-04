@@ -898,15 +898,16 @@ def fetch_run_detail_data(
   if not pathname or not pathname.startswith("/evaluations/runs/"):
     return dash.no_update
 
+  raw_run_id = pathname.rstrip("/").split("/")[-1]
   try:
     run_id = id_from_pathname(pathname)
   except ValueError:
-    return dash.no_update
+    return {"not_found": True, "run_id": raw_run_id}
 
   client = get_client()
   run = client.runs.get_run(run_id)
   if not run:
-    return dash.no_update
+    return {"not_found": True, "run_id": str(run_id)}
 
   trials = client.runs.list_trials(run_id)
 
@@ -931,6 +932,8 @@ def fetch_run_detail_data(
         (EvaluationIds.BTN_RESTORE, CP.STYLE),
         (EvaluationIds.RUN_POLLING_INTERVAL, CP.DISABLED),
         (EvaluationIds.RUN_CONTEXT_TRIGGER, CP.DATA),
+        (EvaluationIds.RUN_TITLE, CP.CHILDREN),
+        (EvaluationIds.RUN_COMPARE_WRAPPER, CP.STYLE),
     ],
     inputs=[dash.Input(EvaluationIds.RUN_DATA_STORE, CP.DATA)],
     state=[dash.State(EvaluationIds.RUN_CONTEXT_TRIGGER, CP.DATA)],
@@ -941,7 +944,47 @@ def render_run_detail_components(
   """Renders the components for the Run Detail page."""
   logger.info("render_run_detail_components triggered")
   if not run_data:
-    return [dash.no_update] * 15
+    return [dash.no_update] * 17
+
+  if run_data.get("not_found"):
+    missing_id = run_data.get("run_id") or ""
+    breadcrumbs = dmc.Breadcrumbs(
+        separator="/",
+        mb="lg",
+        children=[
+            dmc.Anchor("Evaluations", href="/evaluations", size="sm", fw=500),
+            dmc.Text("Not found", size="sm", fw=500, c="dimmed"),
+        ],
+    )
+    alert = dmc.Alert(
+        f"Evaluation run #{missing_id} was not found."
+        if missing_id
+        else "Evaluation run was not found.",
+        title="Evaluation run not found",
+        color="red",
+        variant="light",
+        radius="md",
+    )
+    hidden = {"display": "none"}
+    return (
+        breadcrumbs,
+        [],
+        [alert],
+        [],
+        "Not Found",
+        "red",
+        None,
+        hidden,
+        hidden,
+        hidden,
+        hidden,
+        hidden,
+        hidden,
+        True,
+        dash.no_update,
+        "Evaluation Run not found",
+        hidden,
+    )
 
   state = RunDetailPageState.model_validate(run_data)
 
@@ -1262,6 +1305,8 @@ def render_run_detail_components(
       show_restore,
       polling_disabled,
       context_trigger,
+      f"Evaluation Run #{run_id}",
+      {"display": "block"},
   )
 
 
@@ -2261,7 +2306,8 @@ def render_trial_suggestions(
     return assertion_components.render_suggestion_skeleton()
 
   try:
-    trial = get_client().runs.get_trial(trial_id)
+    client = get_client()
+    trial = client.runs.get_trial(trial_id)
   except Exception as e:  # pylint: disable=broad-exception-caught
     logger.error("Failed to load suggestions for trial %s: %s", trial_id, e)
     return dmc.Alert(
@@ -2273,7 +2319,23 @@ def render_trial_suggestions(
   if not trial:
     return html.Div()
 
-  return _render_trial_suggestions_content(trial, sug_loading=False)
+  content = _render_trial_suggestions_content(trial, sug_loading=False)
+  error_message = client.runs.consume_suggestion_error(trial_id)
+  if error_message:
+    return dmc.Stack(
+        gap="md",
+        children=[
+            dmc.Alert(
+                error_message,
+                title="Suggestion generation failed",
+                color="red",
+                variant="light",
+                radius="md",
+            ),
+            content,
+        ],
+    )
+  return content
 
 
 @typed_callback(
@@ -2499,9 +2561,31 @@ def poll_suggestion_results(
   sug_count = (
       len(trial.suggested_asserts) if trial and trial.suggested_asserts else 0
   )
-  logger.info("Polling suggestions for trial %s: count=%s", trial_id, sug_count)
+  job_status = client.runs.get_suggestion_job_status(trial_id)
+  logger.info(
+      "Polling suggestions for trial %s: count=%s, status=%s",
+      trial_id,
+      sug_count,
+      job_status["status"] if job_status else None,
+  )
 
-  if trial and trial.suggested_asserts:
+  if job_status is not None:
+    status = job_status.get("status")
+    if status == "error":
+      logger.warning(
+          "Suggestion generation failed for trial %s, stopping polling",
+          trial_id,
+      )
+      return time.time(), [False] * len(btn_ids), False, True
+    if status == "done":
+      logger.info(
+          "Suggestion generation finished for trial %s (count=%s), stopping"
+          " polling",
+          trial_id,
+          sug_count,
+      )
+      return time.time(), [False] * len(btn_ids), False, True
+  elif trial and trial.suggested_asserts:
     logger.info(
         "Suggestions arrived for trial %s, stopping polling with signal",
         trial_id,

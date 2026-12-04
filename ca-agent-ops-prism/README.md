@@ -223,8 +223,7 @@ order: `INSTANCE_CONNECTION_NAME`, then `DATABASE_URL`, then the local fallback
     Conversational Analytics agents (for example, `project-1,project-2`). No
     default; required to create or discover agents in the UI.
 -   `PRISM_GDA_LOCATIONS`: Comma-separated Google Cloud locations to scan during
-    agent discovery, or `-` for an aggregated listing on the global endpoint.
-    Defaults to `global,us,eu`.
+    agent discovery. Defaults to `global,us,eu`.
 -   `PRISM_GENAI_CLIENT_PROJECT`: Google Cloud project billed for Vertex AI Gen
     AI evaluation calls.
 -   `PRISM_GENAI_CLIENT_LOCATION`: Location for Vertex AI Gen AI evaluation
@@ -239,12 +238,10 @@ How Prism handles agent locations:
 -   **Discovery**: Scans all locations in `PRISM_GDA_LOCATIONS` concurrently, so
     there is no region picker in the UI.
 -   **Endpoint routing**: Chat requests (`DataChatServiceClient`) always use the
-    global endpoint (`geminidataanalytics.googleapis.com`). Global agent reads
-    call `geminidataanalytics.googleapis.com` directly. Regional agent reads
-    (`DataAgentServiceClient`) query `locations/-` on the global endpoint first
-    and fall back to `geminidataanalytics.{location}.rep.googleapis.com`.
-    Regional writes (`create_agent` and `update_agent`) call the regional
-    endpoint directly.
+    global endpoint (`geminidataanalytics.googleapis.com`). Global agent
+    operations (`DataAgentServiceClient`) call
+    `geminidataanalytics.googleapis.com` directly, while regional agent reads
+    and writes call `geminidataanalytics.{location}.rep.googleapis.com`.
 
 ### Agent Authentication
 

@@ -362,9 +362,7 @@ class GeminiDataAnalyticsClient:
 
     return AgentBase(name=agent_pb.display_name, config=config)
 
-  def _parse_agent_pager(
-      self, pager: Any, *, location_filter: str | None = None
-  ) -> list[AgentBase]:
+  def _parse_agent_pager(self, pager: Any) -> list[AgentBase]:
     """Converts a ListDataAgents pager into AgentBase objects."""
     agents = []
     for agent in pager:
@@ -376,12 +374,6 @@ class GeminiDataAnalyticsClient:
         logger.warning("Skipping agent %s: %s", agent.name, e)
         continue
       if agent_obj:
-        if (
-            location_filter is not None
-            and agent_obj.config
-            and agent_obj.config.location != location_filter
-        ):
-          continue
         agents.append(agent_obj)
     return agents
 
@@ -395,25 +387,6 @@ class GeminiDataAnalyticsClient:
     Returns:
       A list of AgentBase objects.
     """
-    match = re.match(r"projects/([^/]+)/locations/([^/]+)$", self.project)
-    if self.location not in ("global", "-") and match:
-      wildcard_parent = f"projects/{match.group(1)}/locations/-"
-      try:
-        global_client = self._get_agent_client_for_resource(wildcard_parent)
-        pager = global_client.list_data_agents(
-            request=geminidataanalytics.ListDataAgentsRequest(
-                parent=wildcard_parent
-            )
-        )
-        return self._parse_agent_pager(pager, location_filter=self.location)
-      except Exception:  # pylint: disable=broad-except
-        logger.debug(
-            "Global wildcard list_data_agents failed for %s; falling back to"
-            " regional endpoint",
-            self.project,
-            exc_info=True,
-        )
-
     request = geminidataanalytics.ListDataAgentsRequest(
         parent=self.project,
     )
@@ -594,31 +567,7 @@ class GeminiDataAnalyticsClient:
       raise e
 
   def _get_agent_client_data_agent_pb(self, agent_name: str) -> Any:
-    """Fetches a DataAgent proto via '-' on the global endpoint first for regional agents."""
-    loc = self._extract_location(agent_name)
-    match = re.match(
-        r"projects/([^/]+)/locations/[^/]+/dataAgents/[^/]+", agent_name
-    )
-    if loc not in ("global", "-") and match:
-      wildcard_parent = f"projects/{match.group(1)}/locations/-"
-      try:
-        global_client = self._get_agent_client_for_resource(wildcard_parent)
-        pager = global_client.list_data_agents(
-            request=geminidataanalytics.ListDataAgentsRequest(
-                parent=wildcard_parent
-            )
-        )
-        for candidate in pager:
-          if getattr(candidate, "name", None) == agent_name:
-            return candidate
-      except Exception:  # pylint: disable=broad-except
-        logger.debug(
-            "Global wildcard lookup failed for %s; falling back to regional"
-            " endpoint",
-            agent_name,
-            exc_info=True,
-        )
-
+    """Fetches a DataAgent proto from the agent's location endpoint."""
     agent_client = self._get_agent_client_for_resource(agent_name)
     request = geminidataanalytics.GetDataAgentRequest(name=agent_name)
     return agent_client.get_data_agent(request=request)

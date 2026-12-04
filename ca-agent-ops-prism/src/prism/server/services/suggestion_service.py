@@ -168,6 +168,8 @@ class SuggestionService:
       self,
       trial_id: int,
       existing_assertions: list[assertion_schemas.Assertion] | None = None,
+      *,
+      raise_on_error: bool = False,
   ) -> list[assertion_schemas.Assertion]:
     """Reads the trace off a stored trial and suggests against it.
 
@@ -183,13 +185,17 @@ class SuggestionService:
         t.to_dict() if hasattr(t, "to_dict") else t
         for t in trial.trace_results or []
     ]
-    return self.suggest_assertions_from_trace(trace, existing_assertions)
+    return self.suggest_assertions_from_trace(
+        trace, existing_assertions, raise_on_error=raise_on_error
+    )
 
   def suggest_assertions_from_trace(
       self,
       trace: list[dict[str, Any]],
       existing_assertions: list[assertion_schemas.Assertion] | None = None,
       location: str | None = None,
+      *,
+      raise_on_error: bool = False,
   ) -> list[assertion_schemas.Assertion]:
     """Suggests assertions for a given trace.
 
@@ -205,7 +211,9 @@ class SuggestionService:
 
     existing_assertions = existing_assertions or []
 
-    llm_assertions = self._generate_llm_assertions(trace, existing_assertions)
+    llm_assertions = self._generate_llm_assertions(
+        trace, existing_assertions, raise_on_error=raise_on_error
+    )
 
     looker_assertions = self._generate_looker_assertions(trace)
 
@@ -216,6 +224,8 @@ class SuggestionService:
       self,
       trace: list[dict[str, Any]],
       existing_assertions: list[assertion_schemas.Assertion],
+      *,
+      raise_on_error: bool = False,
   ) -> list[assertion_schemas.Assertion]:
     """Generates assertions using Gemini via Gen AI."""
     if not trace:
@@ -254,6 +264,8 @@ class SuggestionService:
 
     except Exception as e:  # pylint: disable=broad-except
       logger.error("Error generating assertions: %s", e)
+      if raise_on_error:
+        raise
       return []
 
   def _convert_to_assertion(

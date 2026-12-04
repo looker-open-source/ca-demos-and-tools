@@ -295,39 +295,10 @@ def test_chat_uses_global_endpoint_while_agent_uses_regional_endpoint():
   assert chat_cls.call_args.kwargs["client_info"].user_agent == "PRISM"
 
 
-def test_regional_reads_use_global_wildcard_first_without_opening_regional(
+def test_regional_reads_route_directly_to_regional_endpoint_without_wildcard(
     client,
 ):
-  """Regional get_agent and list_agents query '-' on the global endpoint first."""
-  agent_name = "projects/test-project/locations/us/dataAgents/agent-us"
-  regional_client = _make_agent_client()
-  candidate = mock.MagicMock()
-  candidate.name = agent_name
-  candidate.display_name = "US Agent"
-  candidate.data_analytics_agent = None
-
-  global_client = _make_agent_client()
-  global_client.list_data_agents.return_value = [candidate]
-
-  def _transport_for(kind, loc):
-    assert kind == "agent"
-    return regional_client if loc == "us" else global_client
-
-  with mock.patch.object(
-      client, "_transport_for_location", side_effect=_transport_for
-  ):
-    resolved = client.get_agent(agent_name)
-
-  assert resolved is not None
-  assert resolved.name == "US Agent"
-  assert resolved.config.location == "us"
-  assert resolved.config.agent_resource_id == "agent-us"
-  global_client.list_data_agents.assert_called_once()
-  regional_client.get_data_agent.assert_not_called()
-
-
-def test_get_agent_falls_back_to_regional_when_global_wildcard_fails(client):
-  """When '-' on the global endpoint fails, regional GetDataAgent recovers it."""
+  """Regional get_agent and list_agents use the regional endpoint directly."""
   agent_name = "projects/test-project/locations/us/dataAgents/agent-us"
   candidate = mock.MagicMock()
   candidate.name = agent_name
@@ -337,14 +308,12 @@ def test_get_agent_falls_back_to_regional_when_global_wildcard_fails(client):
   regional_client = _make_agent_client()
   regional_client.get_data_agent.return_value = candidate
 
-  global_client = _make_agent_client()
-  global_client.list_data_agents.side_effect = RuntimeError(
-      "wildcard list failed"
-  )
+  requested_locations: list[str] = []
 
   def _transport_for(kind, loc):
     assert kind == "agent"
-    return regional_client if loc == "us" else global_client
+    requested_locations.append(loc)
+    return regional_client
 
   with mock.patch.object(
       client, "_transport_for_location", side_effect=_transport_for
@@ -355,4 +324,6 @@ def test_get_agent_falls_back_to_regional_when_global_wildcard_fails(client):
   assert resolved.name == "US Agent"
   assert resolved.config.location == "us"
   assert resolved.config.agent_resource_id == "agent-us"
+  assert requested_locations == ["us"]
   regional_client.get_data_agent.assert_called_once()
+  regional_client.list_data_agents.assert_not_called()

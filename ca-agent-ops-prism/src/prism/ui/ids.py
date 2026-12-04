@@ -31,6 +31,8 @@ class EvaluationIds:
   PAGINATION_INDICATOR = "evaluations-pagination-indicator"
 
   # Detail Page
+  RUN_TITLE = "evaluations-run-title"
+  RUN_COMPARE_WRAPPER = "evaluations-run-compare-wrapper"
   RUN_DETAIL_STATS = "evaluations-run-detail-stats"
   RUN_SCHEDULE_BADGE = "run-schedule-badge"
   RUN_CONTEXT_TRIGGER = "evaluations-run-context-trigger"
