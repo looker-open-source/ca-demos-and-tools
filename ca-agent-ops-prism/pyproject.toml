@@ -25,7 +25,9 @@ requires-python = ">=3.13"
 # shipped one. The caps do not change what the lock resolves to; they bound
 # what an install without the lock can pick.
 dependencies = [
-    "sqlalchemy>=2.0.0,<3",
+    # SQLAlchemy 2.1 switched the default postgresql:// driver from psycopg2 to
+    # psycopg (v3), while we ship psycopg2-binary.
+    "sqlalchemy>=2.0.0,<2.1",
     "pydantic>=2.0.0,<3",
     "alembic>=1.13.0,<2",
     # Exact, not a range. The client is pre-1.0 and its message shapes move
