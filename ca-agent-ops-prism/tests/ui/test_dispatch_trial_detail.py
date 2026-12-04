@@ -28,6 +28,7 @@ from __future__ import annotations
 import datetime
 from typing import Any
 from unittest import mock
+from prism.client import run_client
 from prism.common.schemas.assertion import AssertionType
 from prism.common.schemas.execution import RunStatus
 from prism.server.models.assertion import AssertionResult
@@ -919,4 +920,42 @@ def test_suggestion_refresh_handles_invalid_path_and_client_error(
   assert "secret-sql-param" not in rendered
 
   callback_errors.assert_logged("Failed to load suggestions for trial")
+  callback_errors.assert_none()
+
+
+def test_suggestion_refresh_shows_error_alert_when_regeneration_fails(
+    dash_client, callback_errors, db_session, seeded
+):
+  """A failed suggestion job renders one error alert and clears on read."""
+  trial = _trials(db_session, seeded.run_id)[2]
+  runs = run_client.RunsClient()
+  try:
+    runs._set_suggestion_job_status(  # pylint: disable=protected-access
+        trial.id,
+        "error",
+        error=(
+            "Could not generate suggested assertions. The details are in the"
+            " server log."
+        ),
+    )
+    slots = _slots(
+        _render_suggestions(
+            dash_client, f"/evaluations/trials/{trial.id}", sug_loading=False
+        )
+    )
+    rendered = str(slots[EvaluationIds.TRIAL_SUGGESTIONS_CONTENT])
+    assert "Suggestion generation failed" in rendered
+    assert "Could not generate suggested assertions" in rendered
+    assert runs.get_suggestion_job_status(trial.id) is None
+
+    second_slots = _slots(
+        _render_suggestions(
+            dash_client, f"/evaluations/trials/{trial.id}", sug_loading=False
+        )
+    )
+    second_rendered = str(second_slots[EvaluationIds.TRIAL_SUGGESTIONS_CONTENT])
+    assert "Suggestion generation failed" not in second_rendered
+  finally:
+    runs.clear_suggestion_job_status(trial.id)
+
   callback_errors.assert_none()

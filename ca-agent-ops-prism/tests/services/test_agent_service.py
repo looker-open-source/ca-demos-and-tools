@@ -268,10 +268,10 @@ def test_discover_gcp_agents_multi_location(db_session: Session):
       )
 
 
-def test_discovery_falls_back_to_wildcard_when_regional_endpoints_fail(
+def test_discovery_does_not_fall_back_to_wildcard_when_regional_endpoints_fail(
     db_session: Session,
 ):
-  """When global succeeds and regional endpoints fail, '-' recovers them."""
+  """When regional endpoints fail, discovery keeps global agents without querying '-'."""
   repo = agent_repository.AgentRepository(db_session)
   service = agent_service.AgentService(db_session, repo)
 
@@ -283,22 +283,14 @@ def test_discovery_falls_back_to_wildcard_when_regional_endpoints_fail(
           agent_resource_id="r-global",
       ),
   )
-  us_bot = schemas.AgentBase(
-      name="US Bot",
-      config=schemas.AgentConfig(
-          project_id="my-project",
-          location="us",
-          agent_resource_id="r-us",
-      ),
-  )
+
+  queried_projects: list[str] = []
 
   def _client(project: str):
+    queried_projects.append(project)
     c = mock.MagicMock()
     if project.endswith("/global"):
       c.list_agents.return_value = [global_bot]
-      return c
-    if project.endswith("/-"):
-      c.list_agents.return_value = [global_bot, us_bot]
       return c
     raise RuntimeError("rep.googleapis.com DNS unavailable")
 
@@ -310,8 +302,8 @@ def test_discovery_falls_back_to_wildcard_when_regional_endpoints_fail(
 
   assert [(a.name, a.config.location) for a in found] == [
       ("Global Bot", "global"),
-      ("US Bot", "us"),
   ]
+  assert not any(p.endswith("/-") for p in queried_projects), queried_projects
 
 
 def test_discovery_says_so_when_every_location_failed(db_session: Session):

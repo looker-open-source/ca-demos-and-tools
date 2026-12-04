@@ -64,3 +64,19 @@ def test_run_detail_page_renders(page: Page, base_url: str, seed):
   expect(page.locator(f"#{EvaluationIds.RUN_STATUS_BADGE}")).to_contain_text(
       "COMPLETED", ignore_case=True
   )
+
+
+def test_missing_run_detail_shows_not_found_alert_instead_of_blank_body(
+    page: Page, base_url: str
+):
+  """A missing run URL shows a not-found alert and hides Compare to."""
+  page.goto(f"{base_url}/evaluations/runs/999999")
+  page.wait_for_load_state("networkidle")
+
+  expect(page.locator(f"#{EvaluationIds.RUN_TITLE}")).to_have_text(
+      "Evaluation Run not found"
+  )
+  expect(
+      page.locator(f"#{EvaluationIds.RUN_CHARTS_CONTAINER}")
+  ).to_contain_text("Evaluation run #999999 was not found.")
+  expect(page.locator(f"#{EvaluationIds.RUN_COMPARE_WRAPPER}")).to_be_hidden()

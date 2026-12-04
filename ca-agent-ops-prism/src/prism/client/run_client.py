@@ -84,6 +84,51 @@ def _map_trial(model: Any) -> execution_schemas.Trial:
 class RunsClient:
   """The lifecycle of an evaluation run, from started to archived."""
 
+  _suggestion_jobs_lock = threading.Lock()
+  _suggestion_jobs: dict[int, dict[str, Any]] = {}
+  _MAX_TRACKED_SUGGESTION_JOBS = 500
+
+  @classmethod
+  def _set_suggestion_job_status(
+      cls,
+      trial_id: int,
+      status: str,
+      *,
+      error: str | None = None,
+  ) -> None:
+    """Records the latest on-demand suggestion generation status for a trial."""
+    with cls._suggestion_jobs_lock:
+      cls._suggestion_jobs.pop(trial_id, None)
+      cls._suggestion_jobs[trial_id] = {
+          "status": status,
+          "error": error,
+      }
+      while len(cls._suggestion_jobs) > cls._MAX_TRACKED_SUGGESTION_JOBS:
+        cls._suggestion_jobs.pop(next(iter(cls._suggestion_jobs)))
+
+  def get_suggestion_job_status(self, trial_id: int) -> dict[str, Any] | None:
+    """Returns the latest on-demand suggestion status for a trial, if tracked."""
+    with self._suggestion_jobs_lock:
+      entry = self._suggestion_jobs.get(trial_id)
+      return dict(entry) if entry is not None else None
+
+  def consume_suggestion_error(self, trial_id: int) -> str | None:
+    """Pops and returns a tracked suggestion error for a trial, if any."""
+    with self._suggestion_jobs_lock:
+      entry = self._suggestion_jobs.get(trial_id)
+      if not entry or entry.get("status") != "error":
+        return None
+      self._suggestion_jobs.pop(trial_id, None)
+      return (
+          entry.get("error")
+          or "Could not generate suggested assertions. The details are in the server log."
+      )
+
+  def clear_suggestion_job_status(self, trial_id: int) -> None:
+    """Removes any tracked suggestion status for a trial."""
+    with self._suggestion_jobs_lock:
+      self._suggestion_jobs.pop(trial_id, None)
+
   def get_bigquery_export_status(
       self, run_id: int, check_exported: bool = True
   ) -> dict[str, Any]:
@@ -654,14 +699,9 @@ class RunsClient:
 
     Returns as soon as the thread starts. The caller polls for the result.
     """
+    self._set_suggestion_job_status(trial_id, "running")
 
     def _run():
-      # Nothing else catches this. A thread that dies takes its traceback to
-      # threading's excepthook on stderr, and the poller in
-      # evaluation_callbacks just times out after 20 intervals and clears the
-      # spinner, so the log line here is the only record of why no suggestions
-      # arrived. SuggestionService reads its prompt template in __init__, so
-      # the constructor below is one of the things that can raise.
       try:
         with app.app_context():
           with SessionLocal() as session:
@@ -678,17 +718,13 @@ class RunsClient:
 
             trial = trial_repo.get_trial(trial_id)
             if not trial:
+              self._set_suggestion_job_status(trial_id, "done")
               return
 
-            # Generate before deleting. suggest_assertions swallows an LLM
-            # error into an empty list, so deleting first meant a failed
-            # regenerate wiped the suggestions the user already had and left
-            # them with nothing.
-            # Dedup against the question as it stands now. Regenerate passed
-            # nothing, so every assertion the question already held came back
-            # as a suggestion on every press. The live row is read, not the
-            # snapshot, because an assertion accepted since the run is one the
-            # user has already said yes to.
+            # Generate before deleting so a failed or empty regenerate does not
+            # wipe suggestions the user already has. Dedup against the live
+            # question assertions, not the snapshot, so recently accepted
+            # assertions are not suggested again.
             original_id = trial.example_snapshot.original_example_id
             example = (
                 example_repo.get_by_id(original_id) if original_id else None
@@ -698,7 +734,9 @@ class RunsClient:
                 for a in (example.asserts if example else [])
             ]
             suggestions = service.suggest_assertions(
-                trial_id, existing_assertions=existing
+                trial_id,
+                existing_assertions=existing,
+                raise_on_error=True,
             )
             if not suggestions:
               logger.warning(
@@ -706,6 +744,7 @@ class RunsClient:
                   " the existing ones",
                   trial_id,
               )
+              self._set_suggestion_job_status(trial_id, "done")
               return
 
             session.execute(
@@ -724,9 +763,18 @@ class RunsClient:
                   assertion_mappers.schema_to_suggested_model(s, trial_id)
               )
             session.commit()
+            self._set_suggestion_job_status(trial_id, "done")
       except Exception:  # pylint: disable=broad-exception-caught
         logger.exception(
             "Regenerating suggestions for trial %s failed", trial_id
+        )
+        self._set_suggestion_job_status(
+            trial_id,
+            "error",
+            error=(
+                "Could not generate suggested assertions. The details are in"
+                " the server log."
+            ),
         )
 
     threading.Thread(target=_run).start()

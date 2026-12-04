@@ -131,9 +131,12 @@ class GenAIClient:
       schema_dict = response_schema.model_json_schema()
       cleaned_schema = self._clean_schema(schema_dict)
 
+      # Vertex AI rejects complex anyOf unions (like SuggestionResponse) on
+      # response_schema with 400 INVALID_ARGUMENT. Use response_json_schema to
+      # send standard JSON Schema directly.
       config = types.GenerateContentConfig(
           response_mime_type="application/json",
-          response_schema=cleaned_schema,
+          response_json_schema=cleaned_schema,
       )
 
       response = self.client.models.generate_content(

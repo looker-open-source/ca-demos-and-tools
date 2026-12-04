@@ -30,6 +30,7 @@ from __future__ import annotations
 import types
 from typing import Any
 
+from prism.client import run_client
 from prism.server.models.run import Trial
 from prism.ui.callbacks import evaluation_callbacks
 from prism.ui.ids import EvaluationIds as Ev
@@ -205,3 +206,34 @@ def test_the_panel_only_redraws_on_the_signal(dash_client):
   assert Ev.TRIAL_SUG_UPDATE_SIGNAL not in [
       i["id"] for i in detail_dep["inputs"]
   ]
+
+
+def test_poll_stops_immediately_on_error_or_empty_done_and_waits_while_running(
+    dash_client, callback_errors, db_session, seeded
+):
+  """Tracked job status ends polling on the first tick instead of waiting 60s."""
+  trial_id = _trial_id(db_session, seeded.run_id)
+  runs = run_client.RunsClient()
+  try:
+    runs._set_suggestion_job_status(trial_id, "running")  # pylint: disable=protected-access
+    assert _poll(dash_client, trial_id, 1) == {}
+
+    runs._set_suggestion_job_status(trial_id, "done")  # pylint: disable=protected-access
+    done_vals = _poll(dash_client, trial_id, 1)
+    assert done_vals[f"{Ev.TRIAL_SUG_UPDATE_SIGNAL}.data"]
+    assert done_vals[f"{Ev.TRIAL_SUG_POLLING_INTERVAL}.disabled"] is True
+    assert done_vals[f"{Ev.TRIAL_SUG_LOADING_STORE}.data"] is False
+    assert done_vals[_SPINNER] is False
+
+    runs._set_suggestion_job_status(  # pylint: disable=protected-access
+        trial_id, "error", error="Could not generate suggested assertions."
+    )
+    err_vals = _poll(dash_client, trial_id, 1)
+    assert err_vals[f"{Ev.TRIAL_SUG_UPDATE_SIGNAL}.data"]
+    assert err_vals[f"{Ev.TRIAL_SUG_POLLING_INTERVAL}.disabled"] is True
+    assert err_vals[f"{Ev.TRIAL_SUG_LOADING_STORE}.data"] is False
+    assert err_vals[_SPINNER] is False
+  finally:
+    runs.clear_suggestion_job_status(trial_id)
+
+  callback_errors.assert_none()

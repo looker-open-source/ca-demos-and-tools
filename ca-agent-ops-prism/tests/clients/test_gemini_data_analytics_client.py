@@ -487,18 +487,16 @@ def test_update_agent_with_golden_queries(client, mock_gemini_lib):
   assert lq_kwargs["fields"] == ["f"]
 
 
-def test_regional_resource_calls_route_reads_and_chat_to_global_and_writes_to_regional(
+def test_regional_resource_calls_route_agent_ops_to_regional_and_chat_to_global(
     client, mock_gemini_lib, mock_json_format  # pylint: disable=redefined-outer-name
 ):
-  """Regional reads and chat use the global endpoint; writes use regional."""
+  """Regional agent reads/writes use the regional endpoint; chat uses global."""
   del mock_json_format
   regional_name = "projects/test-project/locations/us/dataAgents/agent-us"
   mock_agent = make_mock_agent_pb("agent-us")
   mock_agent.name = regional_name
 
   global_agent_client = mock.MagicMock()
-  global_agent_client.list_data_agents.return_value = [mock_agent]
-
   us_agent_client = mock.MagicMock()
   us_agent_client.get_data_agent.return_value = mock_agent
   mock_op = mock.Mock()
@@ -519,22 +517,20 @@ def test_regional_resource_calls_route_reads_and_chat_to_global_and_writes_to_re
 
   client.get_agent(regional_name)
   client.get_agent_context(regional_name, context_target="published")
-  assert mock_gemini_lib.DataAgentServiceClient.call_count == 1
-  first_agent_kwargs = mock_gemini_lib.DataAgentServiceClient.call_args.kwargs
-  assert first_agent_kwargs["client_options"] is None
-  assert first_agent_kwargs["client_info"].user_agent == "PRISM"
-  us_agent_client.get_data_agent.assert_not_called()
-
   client.update_agent(regional_name, system_instruction="regional instruction")
   client.ask_question(regional_name, "How many sales in US?")
 
-  assert mock_gemini_lib.DataAgentServiceClient.call_count == 2
+  assert mock_gemini_lib.DataAgentServiceClient.call_count == 1
   _, agent_kwargs = mock_gemini_lib.DataAgentServiceClient.call_args
   assert (
       agent_kwargs["client_options"].api_endpoint
       == "geminidataanalytics.us.rep.googleapis.com"
   )
   assert agent_kwargs["client_info"].user_agent == "PRISM"
+  global_agent_client.list_data_agents.assert_not_called()
+  assert us_agent_client.get_data_agent.call_count == 3
+  us_agent_client.update_data_agent.assert_called_once()
+
   mock_gemini_lib.DataChatServiceClient.assert_called_once()
   assert (
       mock_gemini_lib.DataChatServiceClient.call_args.kwargs[

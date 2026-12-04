@@ -474,3 +474,55 @@ def test_assertion_performance_chart_uses_canonical_labels_and_keeps_unknowns():
   assert by_type["Response Duration"]["pass_rate"] == 0.0
   assert by_type["Custom Alpha"]["pass_rate"] == 100.0
   assert by_type["Custom Beta"]["pass_rate"] == 0.0
+
+
+@pytest.mark.parametrize(
+    "pathname,expected_id",
+    [
+        ("/evaluations/runs/999999", "999999"),
+        ("/evaluations/runs/not-a-number", "not-a-number"),
+    ],
+)
+def test_missing_or_invalid_run_id_renders_not_found_alert_and_hides_actions(
+    dash_client, callback_errors, pathname, expected_id
+):
+  """Missing or invalid run URLs render a not-found alert instead of a blank body."""
+  deps = dash_http.dependencies(dash_client)
+  fetch_dep = dash_http.find(deps, f"{EvaluationIds.RUN_DATA_STORE}.data")
+  fetch_resp = dash_http.fire(
+      dash_client,
+      fetch_dep,
+      {
+          "url.pathname": pathname,
+          f"{EvaluationIds.RUN_POLLING_INTERVAL}.n_intervals": 0,
+          f"{EvaluationIds.RUN_UPDATE_SIGNAL}.data": None,
+      },
+      changed=["url.pathname"],
+  )
+  assert fetch_resp.status_code == 200, fetch_resp.data[:2000]
+  store_data = dash_http.body(fetch_resp)["response"][
+      EvaluationIds.RUN_DATA_STORE
+  ]["data"]
+  assert store_data == {"not_found": True, "run_id": expected_id}
+
+  render_resp = dash_http.fire(
+      dash_client,
+      _run_detail_dep(dash_client),
+      {f"{EvaluationIds.RUN_DATA_STORE}.data": store_data},
+  )
+  assert render_resp.status_code == 200, render_resp.data[:2000]
+  body = dash_http.body(render_resp)["response"]
+
+  assert body[EvaluationIds.RUN_DETAIL_STATS]["children"] == []
+  assert body[EvaluationIds.RUN_TRIALS_CONTAINER]["children"] == []
+  assert "Evaluation run not found" in str(
+      body[EvaluationIds.RUN_CHARTS_CONTAINER]["children"]
+  )
+  assert f"Evaluation run #{expected_id} was not found." in str(
+      body[EvaluationIds.RUN_CHARTS_CONTAINER]["children"]
+  )
+  assert body[EvaluationIds.RUN_TITLE]["children"] == "Evaluation Run not found"
+  assert body[EvaluationIds.RUN_COMPARE_WRAPPER]["style"] == {"display": "none"}
+  assert body[EvaluationIds.RUN_POLLING_INTERVAL]["disabled"] is True
+
+  callback_errors.assert_none()

@@ -36,6 +36,7 @@ class ComponentProperty(enum.StrEnum):
   COLOR = "color"
   LOADING = "loading"
   HIDE = "hide"
+  READ_ONLY = "readOnly"
 
 
 CP = ComponentProperty

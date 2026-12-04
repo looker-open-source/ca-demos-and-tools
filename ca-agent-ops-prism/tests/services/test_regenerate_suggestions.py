@@ -131,3 +131,69 @@ def test_regenerate_that_returns_suggestions_replaces_the_stored_ones(
 
   # Without this the test above would pass on a method that never deletes.
   assert _stored_values(db_session, trial.id) == ["gross margin"]
+
+
+def test_regenerate_records_done_status_and_keeps_existing_when_empty(
+    db_session: orm.Session, session_factory, monkeypatch
+):
+  """Empty results mark the job done so the UI poller stops immediately."""
+  trial = _make_trial_with_suggestions(db_session)
+  _patch_background_work(monkeypatch, session_factory, [])
+
+  client = run_client.RunsClient()
+  try:
+    client.regenerate_suggestions_async(trial_id=trial.id, app=mock.MagicMock())
+    status = client.get_suggestion_job_status(trial.id)
+    assert status == {"status": "done", "error": None}
+    assert client.consume_suggestion_error(trial.id) is None
+    assert client.get_suggestion_job_status(trial.id) == {
+        "status": "done",
+        "error": None,
+    }
+    assert _stored_values(db_session, trial.id) == ["revenue", "2024"]
+  finally:
+    client.clear_suggestion_job_status(trial.id)
+
+
+def test_regenerate_records_safe_error_status_when_generation_fails(
+    db_session: orm.Session, session_factory, monkeypatch
+):
+  """Errors record a safe message for the UI and preserve existing suggestions."""
+  trial = _make_trial_with_suggestions(db_session)
+  service = mock.MagicMock()
+  service.suggest_assertions.side_effect = RuntimeError(
+      "secret-internal-prompt-payload"
+  )
+  monkeypatch.setattr(run_client, "SessionLocal", session_factory)
+  monkeypatch.setattr(run_client, "GenAIClient", mock.MagicMock())
+  monkeypatch.setattr(
+      run_client, "SuggestionService", mock.MagicMock(return_value=service)
+  )
+  monkeypatch.setattr(run_client.threading, "Thread", _ImmediateThread)
+
+  client = run_client.RunsClient()
+  try:
+    client.regenerate_suggestions_async(trial_id=trial.id, app=mock.MagicMock())
+    service.suggest_assertions.assert_called_once()
+    assert service.suggest_assertions.call_args.kwargs["raise_on_error"] is True
+    status = client.get_suggestion_job_status(trial.id)
+    assert status is not None
+    assert status["status"] == "error"
+    assert "Could not generate suggested assertions" in status["error"]
+    assert "secret-internal-prompt-payload" not in status["error"]
+    assert _stored_values(db_session, trial.id) == ["revenue", "2024"]
+
+    consumed = client.consume_suggestion_error(trial.id)
+    assert consumed is not None
+    assert "Could not generate suggested assertions" in consumed
+    assert client.get_suggestion_job_status(trial.id) is None
+    assert client.consume_suggestion_error(trial.id) is None
+
+    client._set_suggestion_job_status(trial.id, "running")  # pylint: disable=protected-access
+    assert client.consume_suggestion_error(trial.id) is None
+    assert client.get_suggestion_job_status(trial.id) == {
+        "status": "running",
+        "error": None,
+    }
+  finally:
+    client.clear_suggestion_job_status(trial.id)

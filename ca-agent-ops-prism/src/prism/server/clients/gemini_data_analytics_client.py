@@ -111,12 +111,19 @@ class GeminiDataAnalyticsClient:
   # Class-level defaults, so the properties below still answer on an instance
   # whose __init__ was skipped. The UI dispatch tests build one that way to get
   # a client with no transport.
-  _chat = None
-  _agent = None
-  _by_location: dict[tuple[str, str], Any] | None = None
+  _chat: geminidataanalytics.DataChatServiceClient | None = None
+  _agent: geminidataanalytics.DataAgentServiceClient | None = None
+  _by_location: (
+      dict[
+          tuple[str, str],
+          geminidataanalytics.DataChatServiceClient
+          | geminidataanalytics.DataAgentServiceClient,
+      ]
+      | None
+  ) = None
 
   # Guards _by_location. Dash is served by gunicorn with --threads 8, so two
-  # request threads can miss the same key at once, and the second transport
+  # request threads can miss the same key at once, and the second GAPIC client
   # then overwrote the first in the dict with nothing left holding it open.
   # That is the leak the cache was added to stop. Class level, because the
   # attributes above are too: a client whose __init__ was skipped still gets
@@ -159,7 +166,7 @@ class GeminiDataAnalyticsClient:
 
   @property
   def chat_client(self) -> geminidataanalytics.DataChatServiceClient | None:
-    """The chat transport, opened on first read on the global endpoint."""
+    """The chat GAPIC client, opened on first read on the global endpoint."""
     if self._chat is None and not recording.offline():
       self._chat = self._create_chat_client()
     return self._chat
@@ -170,7 +177,7 @@ class GeminiDataAnalyticsClient:
 
   @property
   def agent_client(self) -> geminidataanalytics.DataAgentServiceClient | None:
-    """The agent transport for self.location, opened on first read."""
+    """The agent GAPIC client for self.location, opened on first read."""
     if self._agent is None and not recording.offline():
       self._agent = self._create_agent_client(self.location)
     return self._agent
@@ -180,24 +187,27 @@ class GeminiDataAnalyticsClient:
     self._agent = value
 
   def close(self) -> None:
-    """Closes every transport this client opened.
+    """Closes the underlying transport on every GAPIC client this instance opened.
 
     Nothing released them before. A client is cheap to rebuild and a channel
     is not, and reading a property after this opens a fresh one, so calling
     this twice or calling it early is safe.
     """
     with self._cache_lock:
-      transports = [self._chat, self._agent]
-      transports.extend((self._by_location or {}).values())
+      clients = [self._chat, self._agent]
+      clients.extend((self._by_location or {}).values())
       self._chat = None
       self._agent = None
       self._by_location = None
 
-    for transport in transports:
-      if transport is None:
+    for client in clients:
+      if client is None:
         continue
       try:
-        transport.close()
+        # GAPIC service clients expose close() on their underlying transport
+        # (matching DataAgentServiceClient.__exit__ and
+        # DataChatServiceClient.__exit__), not on the client itself.
+        client.transport.close()
       except Exception:  # pylint: disable=broad-exception-caught
         # One transport refusing to close should not keep the rest open.
         logger.warning("Failed to close a GDA transport", exc_info=True)
@@ -209,11 +219,20 @@ class GeminiDataAnalyticsClient:
     del exc_type, exc_value, traceback
     self.close()
 
-  def _transport_for_location(self, kind: str, location: str) -> Any:
-    """Returns the cached transport of kind for a location, opening it once.
+  def _transport_for_location(
+      self, kind: str, location: str
+  ) -> (
+      geminidataanalytics.DataChatServiceClient
+      | geminidataanalytics.DataAgentServiceClient
+  ):
+    """Returns the cached GAPIC client of kind for a location, opening it once.
 
     Only for resources outside self.location. These were built fresh on every
     call and dropped, which left a channel behind each time.
+
+    Args:
+      kind: Either "chat" or "agent".
+      location: Normalized GCP location string.
     """
     with self._cache_lock:
       if self._by_location is None:
@@ -265,7 +284,7 @@ class GeminiDataAnalyticsClient:
   def _get_agent_client_for_resource(
       self, resource_name: str | None
   ) -> geminidataanalytics.DataAgentServiceClient:
-    """Returns the DataAgentServiceClient transport for resource_name."""
+    """Returns the DataAgentServiceClient for resource_name."""
     loc = (
         self._extract_location(resource_name)
         if resource_name
@@ -343,9 +362,7 @@ class GeminiDataAnalyticsClient:
 
     return AgentBase(name=agent_pb.display_name, config=config)
 
-  def _parse_agent_pager(
-      self, pager: Any, *, location_filter: str | None = None
-  ) -> list[AgentBase]:
+  def _parse_agent_pager(self, pager: Any) -> list[AgentBase]:
     """Converts a ListDataAgents pager into AgentBase objects."""
     agents = []
     for agent in pager:
@@ -357,12 +374,6 @@ class GeminiDataAnalyticsClient:
         logger.warning("Skipping agent %s: %s", agent.name, e)
         continue
       if agent_obj:
-        if (
-            location_filter is not None
-            and agent_obj.config
-            and agent_obj.config.location != location_filter
-        ):
-          continue
         agents.append(agent_obj)
     return agents
 
@@ -376,25 +387,6 @@ class GeminiDataAnalyticsClient:
     Returns:
       A list of AgentBase objects.
     """
-    match = re.match(r"projects/([^/]+)/locations/([^/]+)$", self.project)
-    if self.location not in ("global", "-") and match:
-      wildcard_parent = f"projects/{match.group(1)}/locations/-"
-      try:
-        global_client = self._get_agent_client_for_resource(wildcard_parent)
-        pager = global_client.list_data_agents(
-            request=geminidataanalytics.ListDataAgentsRequest(
-                parent=wildcard_parent
-            )
-        )
-        return self._parse_agent_pager(pager, location_filter=self.location)
-      except Exception:  # pylint: disable=broad-except
-        logger.debug(
-            "Global wildcard list_data_agents failed for %s; falling back to"
-            " regional endpoint",
-            self.project,
-            exc_info=True,
-        )
-
     request = geminidataanalytics.ListDataAgentsRequest(
         parent=self.project,
     )
@@ -575,31 +567,7 @@ class GeminiDataAnalyticsClient:
       raise e
 
   def _get_agent_client_data_agent_pb(self, agent_name: str) -> Any:
-    """Fetches a DataAgent proto via '-' on the global endpoint first for regional agents."""
-    loc = self._extract_location(agent_name)
-    match = re.match(
-        r"projects/([^/]+)/locations/[^/]+/dataAgents/[^/]+", agent_name
-    )
-    if loc not in ("global", "-") and match:
-      wildcard_parent = f"projects/{match.group(1)}/locations/-"
-      try:
-        global_client = self._get_agent_client_for_resource(wildcard_parent)
-        pager = global_client.list_data_agents(
-            request=geminidataanalytics.ListDataAgentsRequest(
-                parent=wildcard_parent
-            )
-        )
-        for candidate in pager:
-          if getattr(candidate, "name", None) == agent_name:
-            return candidate
-      except Exception:  # pylint: disable=broad-except
-        logger.debug(
-            "Global wildcard lookup failed for %s; falling back to regional"
-            " endpoint",
-            agent_name,
-            exc_info=True,
-        )
-
+    """Fetches a DataAgent proto from the agent's location endpoint."""
     agent_client = self._get_agent_client_for_resource(agent_name)
     request = geminidataanalytics.GetDataAgentRequest(name=agent_name)
     return agent_client.get_data_agent(request=request)
