@@ -25,14 +25,40 @@ The cache is read from several threads at once. gunicorn serves Dash with
 --threads 8, so two requests for the same region can both miss it.
 """
 
+import logging
 import threading
 import time
 from unittest import mock
 
+from google.cloud import geminidataanalytics_v1beta as gda
+from google.cloud.geminidataanalytics_v1beta.services.data_agent_service.transports import base as data_agent_transport
+from google.cloud.geminidataanalytics_v1beta.services.data_chat_service.transports import base as data_chat_transport
 from prism.server.clients.gemini_data_analytics_client import GeminiDataAnalyticsClient
 import pytest
 
 _PROJECT = "projects/test-project/locations/us-central1"
+
+
+def _make_agent_client() -> mock.MagicMock:
+  """An autospecced DataAgentServiceClient with an autospecced transport."""
+  service_client = mock.create_autospec(
+      gda.DataAgentServiceClient, instance=True
+  )
+  service_client.transport = mock.create_autospec(
+      data_agent_transport.DataAgentServiceTransport, instance=True
+  )
+  return service_client
+
+
+def _make_chat_client() -> mock.MagicMock:
+  """An autospecced DataChatServiceClient with an autospecced transport."""
+  service_client = mock.create_autospec(
+      gda.DataChatServiceClient, instance=True
+  )
+  service_client.transport = mock.create_autospec(
+      data_chat_transport.DataChatServiceTransport, instance=True
+  )
+  return service_client
 
 
 @pytest.fixture(name="client")
@@ -43,11 +69,11 @@ def _client():
 
 
 def test_one_transport_per_location_and_only_one(client):
-  """Two locations are two transports, and the same location is cached."""
+  """Two locations are two cached clients, and the same location is reused."""
   with mock.patch.object(
       GeminiDataAnalyticsClient,
       "_create_agent_client",
-      side_effect=lambda location: mock.MagicMock(),
+      side_effect=lambda location: _make_agent_client(),
   ) as create:
     europe = client._transport_for_location("agent", "europe-west1")  # pylint: disable=protected-access
     europe_again = client._transport_for_location("agent", "europe-west1")  # pylint: disable=protected-access
@@ -59,21 +85,21 @@ def test_one_transport_per_location_and_only_one(client):
 
 
 def test_the_two_kinds_do_not_share_a_cache_entry(client):
-  """A chat transport and an agent transport are different objects.
+  """A chat client and an agent client are different objects.
 
   They are keyed on (kind, location), so a chat call after an agent call to the
-  same region must not be answered with the agent transport.
+  same region must not be answered with the agent client.
   """
   with (
       mock.patch.object(
           GeminiDataAnalyticsClient,
           "_create_agent_client",
-          side_effect=lambda location: mock.MagicMock(),
+          side_effect=lambda location: _make_agent_client(),
       ),
       mock.patch.object(
           GeminiDataAnalyticsClient,
           "_create_chat_client",
-          side_effect=lambda location: mock.MagicMock(),
+          side_effect=lambda location: _make_chat_client(),
       ),
   ):
     agent = client._transport_for_location("agent", "europe-west1")  # pylint: disable=protected-access
@@ -95,9 +121,9 @@ def test_two_threads_missing_the_same_location_open_one_transport(client):
     del location
     # Wide enough that every thread is inside the miss window at once.
     time.sleep(0.05)
-    transport = mock.MagicMock()
-    built.append(transport)
-    return transport
+    service_client = _make_agent_client()
+    built.append(service_client)
+    return service_client
 
   got = []
 
@@ -119,62 +145,116 @@ def test_two_threads_missing_the_same_location_open_one_transport(client):
 
   assert len(built) == 1, "a second thread opened a channel nothing can close"
   assert len(got) == 8
-  assert all(transport is built[0] for transport in got)
+  assert all(service_client is built[0] for service_client in got)
 
 
-def test_close_closes_every_transport_the_client_opened(client):
+def test_close_closes_every_transport_the_client_opened(client, caplog):
   """The two for its own location, and every cached one beside them."""
-  own_chat = mock.MagicMock()
-  own_agent = mock.MagicMock()
+  own_chat = _make_chat_client()
+  own_agent = _make_agent_client()
   client.chat_client = own_chat
   client.agent_client = own_agent
 
-  regional = mock.MagicMock()
-  with mock.patch.object(
-      GeminiDataAnalyticsClient, "_create_chat_client", return_value=regional
+  regional_chat = _make_chat_client()
+  regional_agent = _make_agent_client()
+  with (
+      mock.patch.object(
+          GeminiDataAnalyticsClient,
+          "_create_chat_client",
+          return_value=regional_chat,
+      ),
+      mock.patch.object(
+          GeminiDataAnalyticsClient,
+          "_create_agent_client",
+          return_value=regional_agent,
+      ),
   ):
     client._transport_for_location("chat", "europe-west1")  # pylint: disable=protected-access
+    client._transport_for_location("agent", "asia-east1")  # pylint: disable=protected-access
 
-  client.close()
+  with caplog.at_level(logging.WARNING):
+    client.close()
 
-  own_chat.close.assert_called_once()
-  own_agent.close.assert_called_once()
-  regional.close.assert_called_once()
+  own_chat.transport.close.assert_called_once()
+  own_agent.transport.close.assert_called_once()
+  regional_chat.transport.close.assert_called_once()
+  regional_agent.transport.close.assert_called_once()
+  assert not caplog.records
 
 
-def test_close_forgets_the_transports_it_closed(client):
+def test_close_releases_real_gapic_clients_without_warning(client, caplog):
+  """Real GAPIC clients close via client.transport.close(), not client.close()."""
+  # DataAgentServiceClient and DataChatServiceClient expose close() on their
+  # underlying transport (matching their own __exit__ implementations), not on
+  # the client object itself.
+  agent_transport = mock.create_autospec(
+      data_agent_transport.DataAgentServiceTransport, instance=True
+  )
+  agent_transport.host = "localhost"
+  chat_transport = mock.create_autospec(
+      data_chat_transport.DataChatServiceTransport, instance=True
+  )
+  chat_transport.host = "localhost"
+  regional_transport = mock.create_autospec(
+      data_agent_transport.DataAgentServiceTransport, instance=True
+  )
+  regional_transport.host = "localhost"
+
+  client.agent_client = gda.DataAgentServiceClient(transport=agent_transport)
+  client.chat_client = gda.DataChatServiceClient(transport=chat_transport)
+  with mock.patch.object(
+      GeminiDataAnalyticsClient,
+      "_create_agent_client",
+      return_value=gda.DataAgentServiceClient(transport=regional_transport),
+  ):
+    client._transport_for_location("agent", "europe-west1")  # pylint: disable=protected-access
+
+  with caplog.at_level(logging.WARNING):
+    client.close()
+
+  agent_transport.close.assert_called_once()
+  chat_transport.close.assert_called_once()
+  regional_transport.close.assert_called_once()
+  assert not caplog.records
+
+
+def test_close_forgets_the_transports_it_closed(client, caplog):
   """Calling it twice must not close a channel that is already gone."""
-  transport = mock.MagicMock()
-  client.agent_client = transport
+  agent_client = _make_agent_client()
+  client.agent_client = agent_client
 
-  client.close()
-  client.close()
+  with caplog.at_level(logging.WARNING):
+    client.close()
+    client.close()
 
-  transport.close.assert_called_once()
+  agent_client.transport.close.assert_called_once()
+  assert not caplog.records
 
 
 def test_one_transport_refusing_to_close_does_not_keep_the_rest_open(client):
   """Otherwise the first raise leaks every channel behind it."""
-  broken = mock.MagicMock()
-  broken.close.side_effect = RuntimeError("channel already shut down")
-  other = mock.MagicMock()
+  broken = _make_chat_client()
+  broken.transport.close.side_effect = RuntimeError("channel already shut down")
+  other = _make_agent_client()
   client.chat_client = broken
   client.agent_client = other
 
   client.close()
 
-  other.close.assert_called_once()
+  other.transport.close.assert_called_once()
 
 
-def test_the_context_manager_closes_on_the_way_out(client):
+def test_the_context_manager_closes_on_the_way_out(client, caplog):
   """__exit__ is the only reason `with GeminiDataAnalyticsClient(...)` works."""
-  transport = mock.MagicMock()
-  client.agent_client = transport
+  agent_client = _make_agent_client()
+  client.agent_client = agent_client
 
-  with client as entered:
-    assert entered is client
+  with caplog.at_level(logging.WARNING):
+    with client as entered:
+      assert entered is client
 
-  transport.close.assert_called_once()
+  agent_client.transport.close.assert_called_once()
+  assert not caplog.records
 
 
 def test_chat_uses_global_endpoint_while_agent_uses_regional_endpoint():
@@ -182,10 +262,12 @@ def test_chat_uses_global_endpoint_while_agent_uses_regional_endpoint():
   with (
       mock.patch("google.auth.default", return_value=(None, "test-project")),
       mock.patch(
-          "google.cloud.geminidataanalytics_v1beta.DataAgentServiceClient"
+          "google.cloud.geminidataanalytics_v1beta.DataAgentServiceClient",
+          autospec=True,
       ) as agent_cls,
       mock.patch(
-          "google.cloud.geminidataanalytics_v1beta.DataChatServiceClient"
+          "google.cloud.geminidataanalytics_v1beta.DataChatServiceClient",
+          autospec=True,
       ) as chat_cls,
   ):
     c_us = GeminiDataAnalyticsClient(
@@ -218,18 +300,18 @@ def test_regional_reads_use_global_wildcard_first_without_opening_regional(
 ):
   """Regional get_agent and list_agents query '-' on the global endpoint first."""
   agent_name = "projects/test-project/locations/us/dataAgents/agent-us"
-  regional_transport = mock.MagicMock()
+  regional_client = _make_agent_client()
   candidate = mock.MagicMock()
   candidate.name = agent_name
   candidate.display_name = "US Agent"
   candidate.data_analytics_agent = None
 
-  global_transport = mock.MagicMock()
-  global_transport.list_data_agents.return_value = [candidate]
+  global_client = _make_agent_client()
+  global_client.list_data_agents.return_value = [candidate]
 
   def _transport_for(kind, loc):
     assert kind == "agent"
-    return regional_transport if loc == "us" else global_transport
+    return regional_client if loc == "us" else global_client
 
   with mock.patch.object(
       client, "_transport_for_location", side_effect=_transport_for
@@ -240,8 +322,8 @@ def test_regional_reads_use_global_wildcard_first_without_opening_regional(
   assert resolved.name == "US Agent"
   assert resolved.config.location == "us"
   assert resolved.config.agent_resource_id == "agent-us"
-  global_transport.list_data_agents.assert_called_once()
-  regional_transport.get_data_agent.assert_not_called()
+  global_client.list_data_agents.assert_called_once()
+  regional_client.get_data_agent.assert_not_called()
 
 
 def test_get_agent_falls_back_to_regional_when_global_wildcard_fails(client):
@@ -252,17 +334,17 @@ def test_get_agent_falls_back_to_regional_when_global_wildcard_fails(client):
   candidate.display_name = "US Agent"
   candidate.data_analytics_agent = None
 
-  regional_transport = mock.MagicMock()
-  regional_transport.get_data_agent.return_value = candidate
+  regional_client = _make_agent_client()
+  regional_client.get_data_agent.return_value = candidate
 
-  global_transport = mock.MagicMock()
-  global_transport.list_data_agents.side_effect = RuntimeError(
+  global_client = _make_agent_client()
+  global_client.list_data_agents.side_effect = RuntimeError(
       "wildcard list failed"
   )
 
   def _transport_for(kind, loc):
     assert kind == "agent"
-    return regional_transport if loc == "us" else global_transport
+    return regional_client if loc == "us" else global_client
 
   with mock.patch.object(
       client, "_transport_for_location", side_effect=_transport_for
@@ -273,4 +355,4 @@ def test_get_agent_falls_back_to_regional_when_global_wildcard_fails(client):
   assert resolved.name == "US Agent"
   assert resolved.config.location == "us"
   assert resolved.config.agent_resource_id == "agent-us"
-  regional_transport.get_data_agent.assert_called_once()
+  regional_client.get_data_agent.assert_called_once()

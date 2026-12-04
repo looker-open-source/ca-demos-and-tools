@@ -56,7 +56,7 @@ dependencies = [
     # in a URL, gunicorn is the production entry point.
     "psycopg2-binary<3",
     "pg8000<2",
-    "gunicorn<27",
+    "gunicorn>=27.0.0,<28",
 ]
 
 [project.urls]
