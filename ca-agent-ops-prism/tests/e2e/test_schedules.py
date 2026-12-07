@@ -490,3 +490,45 @@ def test_button_comes_back_when_its_action_request_dies(
   expect(
       page.locator(f"#{ScheduleDetailIds.STATUS_CONTAINER}")
   ).to_contain_text("Active")
+
+
+def test_preset_cron_is_read_only_and_custom_cron_survives_edit(
+    page: Page, base_url: str, seed
+):
+  """Preset cadences lock the cron input; Custom Cron edits survive re-open."""
+  agent = seed.agent(name="Cron Lock Agent")
+  suite = seed.suite(name="Cron Lock Suite")
+  seed.example(
+      suite,
+      question=traces.QUESTION,
+      assertions=[(AssertionType.TEXT_CONTAINS, {"value": "128"})],
+  )
+
+  page.goto(f"{base_url}/schedules")
+  page.wait_for_load_state("networkidle")
+
+  page.get_by_role("button", name="New Schedule", exact=True).click()
+  cron_input = page.locator(f"#{ScheduleIds.INPUT_CRON}")
+  expect(cron_input).to_have_attribute("readonly", "")
+
+  page.locator(f"#{ScheduleIds.SEGMENT_CADENCE}").get_by_text(
+      "Custom Cron", exact=True
+  ).click()
+  expect(cron_input).not_to_have_attribute("readonly", "")
+
+  page.locator(f"#{ScheduleIds.INPUT_NAME}").fill("New Year Check")
+  select_option(page, ScheduleIds.SELECT_AGENT, agent.name)
+  select_option(page, ScheduleIds.SELECT_SUITE, suite.name)
+  cron_input.fill("0 0 1 1 *")
+  page.locator(f"#{ScheduleIds.BTN_SAVE}").click()
+
+  table = page.locator(f"#{ScheduleIds.LIST_CONTAINER}")
+  expect(table).to_contain_text("New Year Check")
+  table.get_by_role("link", name="New Year Check", exact=True).click()
+  page.wait_for_url("**/schedules/view/*", timeout=15_000)
+
+  page.locator(f"#{ScheduleDetailIds.ACTIONS}").get_by_role(
+      "button", name="Edit", exact=True
+  ).click()
+  expect(cron_input).to_have_value("0 0 1 1 *")
+  expect(cron_input).not_to_have_attribute("readonly", "")

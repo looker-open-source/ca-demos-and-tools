@@ -36,6 +36,7 @@ def layout(run_id: str = "", **_kwargs):
       # rendering bug. Dash calls layout() with no argument when it builds the
       # page registry, so the empty case is hit on every boot.
       title=f"Evaluation Run #{run_id}" if run_id else "Evaluation Run",
+      title_id=Ids.RUN_TITLE,
       breadcrumbs_id=Ids.RUN_BREADCRUMBS_CONTAINER,
       status_id=Ids.RUN_STATUS_BADGE,
       extra_badges=[
@@ -106,18 +107,24 @@ def layout(run_id: str = "", **_kwargs):
                       ),
                       style={"display": "none"},
                   ),
-                  dmc.Button(
-                      "Compare to",
-                      id={
-                          "type": Ids.BTN_OPEN_COMPARE_MODAL,
-                          "index": run_id,
-                      },
-                      leftSection=DashIconify(
-                          icon="material-symbols:compare-arrows", width=20
-                      ),
-                      variant="outline",
-                      color="gray",
-                      radius="md",
+                  html.Div(
+                      id=Ids.RUN_COMPARE_WRAPPER,
+                      children=[
+                          dmc.Button(
+                              "Compare to",
+                              id={
+                                  "type": Ids.BTN_OPEN_COMPARE_MODAL,
+                                  "index": run_id,
+                              },
+                              leftSection=DashIconify(
+                                  icon="material-symbols:compare-arrows",
+                                  width=20,
+                              ),
+                              variant="outline",
+                              color="gray",
+                              radius="md",
+                          ),
+                      ],
                   ),
               ],
           ),

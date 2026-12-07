@@ -62,6 +62,25 @@ def _extract_preset_fields(
   return dow, hour, minute
 
 
+def _matches_preset_cron(cadence: str, cron_expression: str) -> bool:
+  """Returns True when cron_expression matches a preset cadence's generated form."""
+  if cadence == ScheduleCadence.CUSTOM.value:
+    return False
+  normalized = " ".join((cron_expression or "").split())
+  if len(normalized.split()) != 5:
+    return False
+  dow, hour, minute = _extract_preset_fields(cadence, normalized)
+  if not (0 <= minute <= 59 and 0 <= hour <= 23):
+    return False
+  expected = cron.build_preset_cron(
+      cadence,
+      minute=minute,
+      hour=hour,
+      day_of_week=int(dow),
+  )
+  return normalized == expected
+
+
 def _format_validation_error(exc: Exception) -> str:
   """Formats user-actionable validation failures without leaking raw payloads."""
   if isinstance(exc, pydantic.ValidationError):
@@ -284,6 +303,7 @@ _MODAL_FIELD_OUTPUTS = [
     (Ids.INPUT_HOUR, CP.VALUE),
     (Ids.INPUT_MINUTE, CP.VALUE),
     (Ids.INPUT_CRON, CP.VALUE),
+    (Ids.INPUT_CRON, CP.READ_ONLY),
     (Ids.SELECT_TIMEZONE, CP.VALUE),
     (Ids.INPUT_CONCURRENCY, CP.VALUE),
     (Ids.SWITCH_SUGGESTIONS, CP.CHECKED),
@@ -315,6 +335,7 @@ def _new_schedule_modal_values(
       9,
       0,
       "0 9 * * *",
+      True,
       "UTC",
       2,
       False,
@@ -427,8 +448,15 @@ def open_edit_schedule_modal(edit_clicks: list[int | None]):
       include_agent_id=sched.agent_id,
       include_suite_id=sched.test_suite_id,
   )
+  effective_cadence = sched.cadence.value
+  if (
+      effective_cadence != ScheduleCadence.CUSTOM.value
+      and not _matches_preset_cron(effective_cadence, sched.cron_expression)
+  ):
+    effective_cadence = ScheduleCadence.CUSTOM.value
+
   dow, hour, minute = _extract_preset_fields(
-      sched.cadence.value, sched.cron_expression
+      effective_cadence, sched.cron_expression
   )
   return (
       True,
@@ -439,11 +467,12 @@ def open_edit_schedule_modal(edit_clicks: list[int | None]):
       sched.name,
       str(sched.agent_id),
       str(sched.test_suite_id),
-      sched.cadence.value,
+      effective_cadence,
       dow,
       hour,
       minute,
       sched.cron_expression,
+      effective_cadence != ScheduleCadence.CUSTOM.value,
       sched.timezone,
       sched.concurrency,
       sched.generate_suggestions,
@@ -473,6 +502,7 @@ def close_schedule_modal(cancel_clicks: int | None):
         (Ids.PRESET_DOW_WRAPPER, CP.STYLE),
         (Ids.PRESET_HOUR_WRAPPER, CP.STYLE),
         dash.Output(Ids.INPUT_CRON, CP.VALUE, allow_duplicate=True),
+        dash.Output(Ids.INPUT_CRON, CP.READ_ONLY, allow_duplicate=True),
     ],
     inputs=[
         (Ids.SEGMENT_CADENCE, CP.VALUE),
@@ -495,6 +525,7 @@ def sync_cadence_and_preset_controls(
         {"display": "none"},
         {"display": "none"},
         dash.no_update,
+        False,
     )
 
   minute_int = max(0, min(59, int(minute if minute is not None else 0)))
@@ -517,7 +548,7 @@ def sync_cadence_and_preset_controls(
       hour=hour_int,
       day_of_week=dow_int,
   )
-  return {"display": "block"}, show_dow, show_hour, cron_expr
+  return {"display": "block"}, show_dow, show_hour, cron_expr, True
 
 
 @typed_callback(
@@ -647,6 +678,10 @@ def save_schedule(
   cadence = ScheduleCadence(cadence_raw or ScheduleCadence.DAILY.value)
   tz = (tz_name or "UTC").strip() or "UTC"
   expr = (cron_expression or "").strip()
+  if cadence != ScheduleCadence.CUSTOM and not _matches_preset_cron(
+      cadence.value, expr
+  ):
+    cadence = ScheduleCadence.CUSTOM
 
   client = get_client()
   try:

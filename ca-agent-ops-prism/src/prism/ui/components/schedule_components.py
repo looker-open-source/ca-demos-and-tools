@@ -818,6 +818,7 @@ def render_schedule_modal() -> dmc.Modal:
                               id=ScheduleIds.INPUT_CRON,
                               label="Cron Expression (5-field)",
                               value="0 9 * * *",
+                              readOnly=True,
                               description=(
                                   "minute hour day_of_month month day_of_week"
                               ),

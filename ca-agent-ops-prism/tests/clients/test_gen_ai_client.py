@@ -20,10 +20,12 @@ between "the model said nothing" and "the call failed" has to survive the
 wrapper.
 """
 
+import json
 import unittest.mock
 
 from google.genai import types
 from prism.server.clients import gen_ai_client
+from prism.server.services import suggestion_service
 import pydantic
 import pytest
 
@@ -75,6 +77,9 @@ class TestGenAIClient:
     config = kwargs.get("config")
     assert isinstance(config, types.GenerateContentConfig)
     assert config.response_mime_type == "application/json"
+    assert config.response_schema is None
+    assert config.response_json_schema is not None
+    assert "foo" in config.response_json_schema["properties"]
 
   def test_generate_text_empty_response(self, client, mock_client):
     """An empty response comes back as None."""
@@ -96,3 +101,26 @@ class TestGenAIClient:
 
     with pytest.raises(Exception, match="API Error"):
       client.generate_text("prompt")
+
+  def test_generate_structured_sends_cleaned_json_schema_for_suggestions(
+      self, client, mock_client
+  ):
+    """SuggestionResponse uses response_json_schema with cleaned unions."""
+    mock_client_instance = mock_client.return_value
+    mock_response = unittest.mock.MagicMock()
+    mock_response.text = '{"assertions": []}'
+    mock_client_instance.models.generate_content.return_value = mock_response
+
+    result = client.generate_structured(
+        "prompt", suggestion_service.SuggestionResponse
+    )
+
+    assert result is not None
+    assert result.assertions == []
+    _, kwargs = mock_client_instance.models.generate_content.call_args
+    config = kwargs["config"]
+    assert config.response_mime_type == "application/json"
+    assert config.response_schema is None
+    serialized = json.dumps(config.response_json_schema)
+    assert "discriminator" not in serialized
+    assert '"const"' not in serialized

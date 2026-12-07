@@ -25,7 +25,7 @@ RUN chown prism:prism /app
 
 # uv is pinned, so rebuilding an old commit gets the uv that commit was tested
 # with. With :latest the image depends on the day it was built.
-COPY --from=ghcr.io/astral-sh/uv:0.11.26 /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /uvx /bin/
 
 USER prism
 

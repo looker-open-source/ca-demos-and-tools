@@ -271,6 +271,21 @@ class TestSuggestionService:
     result = service.suggest_assertions(1)
     assert not result
 
+  def test_suggest_assertions_api_error_raises_when_requested(
+      self, service, mock_trial_repo, mock_gen_ai_client
+  ):
+    """On-demand regeneration passes raise_on_error=True so the UI surfaces failures."""
+    trial = mock.MagicMock()
+    trial.trace_results = [MockTraceItem()]
+    mock_trial_repo.get_trial.return_value = trial
+
+    mock_gen_ai_client.generate_structured.side_effect = RuntimeError(
+        "Vertex Error"
+    )
+
+    with pytest.raises(RuntimeError, match="Vertex Error"):
+      service.suggest_assertions(1, raise_on_error=True)
+
   def test_a_large_trace_is_cut_to_the_judges_budget(
       self, service, mock_gen_ai_client
   ):

@@ -841,3 +841,155 @@ def test_schedules_components_helpers_and_edge_branches(
       ]
   )
   callback_errors.assert_none()
+
+
+def test_preset_cadence_makes_cron_read_only_and_edit_preserves_mismatched_cron(
+    dash_client, callback_errors, db_session, seeded
+):
+  """Preset cadences lock the cron input; mismatched stored schedules open Custom."""
+  deps = dash_http.dependencies(dash_client)
+
+  # Default create modal opens on DAILY with a read-only cron input.
+  modal_dep = _create_modal_dep(deps)
+  create_open = dash_http.fire_url(
+      dash_client,
+      modal_dep,
+      "/schedules",
+      f"?create=1&prefill_suite_id={seeded.suite_id}",
+  )
+  assert create_open.status_code == 200
+  assert (
+      dash_http.body(create_open)["response"][ScheduleIds.INPUT_CRON][
+          "readOnly"
+      ]
+      is True
+  )
+
+  # Switching to CUSTOM unlocks cron; switching back to WEEKLY locks it.
+  preset_dep = _by_input(deps, f"{ScheduleIds.SEGMENT_CADENCE}.value")
+  custom_resp = dash_http.fire(
+      dash_client,
+      preset_dep,
+      {
+          f"{ScheduleIds.SEGMENT_CADENCE}.value": "CUSTOM",
+          f"{ScheduleIds.SELECT_DOW}.value": "1",
+          f"{ScheduleIds.INPUT_HOUR}.value": 9,
+          f"{ScheduleIds.INPUT_MINUTE}.value": 0,
+      },
+      changed=[f"{ScheduleIds.SEGMENT_CADENCE}.value"],
+  )
+  assert custom_resp.status_code == 200
+  custom_body = dash_http.body(custom_resp)["response"]
+  assert custom_body[ScheduleIds.INPUT_CRON]["readOnly"] is False
+  assert "value" not in custom_body[ScheduleIds.INPUT_CRON]
+
+  weekly_resp = dash_http.fire(
+      dash_client,
+      preset_dep,
+      {
+          f"{ScheduleIds.SEGMENT_CADENCE}.value": "WEEKLY",
+          f"{ScheduleIds.SELECT_DOW}.value": "2",
+          f"{ScheduleIds.INPUT_HOUR}.value": 8,
+          f"{ScheduleIds.INPUT_MINUTE}.value": 30,
+      },
+      changed=[f"{ScheduleIds.SEGMENT_CADENCE}.value"],
+  )
+  assert weekly_resp.status_code == 200
+  weekly_body = dash_http.body(weekly_resp)["response"]
+  assert weekly_body[ScheduleIds.INPUT_CRON]["readOnly"] is True
+  assert weekly_body[ScheduleIds.INPUT_CRON]["value"] == "30 8 * * 2"
+
+  # A row stored as DAILY with a non-daily cron opens as CUSTOM unchanged.
+  gda_mock = mock.MagicMock(spec=GeminiDataAnalyticsClient)
+  gda_mock.get_datasource_kind.return_value = "bq"
+  gda_mock.get_agent_context.return_value = {"system_instruction": "UI test"}
+  snap = SnapshotService(
+      db_session, SuiteRepository(db_session), ExampleRepository(db_session)
+  )
+  sched_svc = ScheduleService(
+      db_session,
+      ScheduleRepository(db_session),
+      ExecutionService(db_session, snap, gda_mock),
+  )
+  mismatched = sched_svc.create_schedule(
+      ScheduleCreate(
+          name="Yearly Saved As Daily",
+          agent_id=seeded.agent_id,
+          test_suite_id=seeded.suite_id,
+          cadence=ScheduleCadence.DAILY,
+          cron_expression="0 0 1 1 *",
+          timezone="UTC",
+          concurrency=2,
+          is_enabled=True,
+      ),
+      now=datetime.datetime(2026, 10, 30, 8, 0, tzinfo=_UTC),
+  )
+
+  edit_dep = _edit_modal_dep(deps)
+  edit_wild = edit_dep["inputs"][0]
+  edit_open = dash_http.fire(
+      dash_client,
+      edit_dep,
+      {dash_http.address(edit_wild): [(mismatched.id, 1)]},
+      changed=[dash_http.pattern_address(edit_wild, mismatched.id)],
+  )
+  assert edit_open.status_code == 200
+  edit_body = dash_http.body(edit_open)["response"]
+  assert edit_body[ScheduleIds.SEGMENT_CADENCE]["value"] == "CUSTOM"
+  assert edit_body[ScheduleIds.INPUT_CRON]["value"] == "0 0 1 1 *"
+  assert edit_body[ScheduleIds.INPUT_CRON]["readOnly"] is False
+
+  # Saving a non-daily cron with DAILY selected normalizes cadence to CUSTOM.
+  save_dep = _by_input(deps, f"{ScheduleIds.BTN_SAVE}.n_clicks")
+  save_resp = dash_http.fire(
+      dash_client,
+      save_dep,
+      {
+          f"{ScheduleIds.BTN_SAVE}.n_clicks": 1,
+          f"{ScheduleIds.STORE_EDIT_ID}.data": None,
+          f"{ScheduleIds.INPUT_NAME}.value": "Normalized Custom",
+          f"{ScheduleIds.SELECT_AGENT}.value": str(seeded.agent_id),
+          f"{ScheduleIds.SELECT_SUITE}.value": str(seeded.suite_id),
+          f"{ScheduleIds.SEGMENT_CADENCE}.value": "DAILY",
+          f"{ScheduleIds.INPUT_CRON}.value": "0 0 1 1 *",
+          f"{ScheduleIds.SELECT_TIMEZONE}.value": "UTC",
+          f"{ScheduleIds.INPUT_CONCURRENCY}.value": 2,
+          f"{ScheduleIds.SWITCH_SUGGESTIONS}.checked": False,
+          f"{ScheduleIds.SWITCH_ENABLED}.checked": True,
+          "url.search": "",
+      },
+      changed=[f"{ScheduleIds.BTN_SAVE}.n_clicks"],
+  )
+  assert save_resp.status_code == 200
+  saved_id = dash_http.body(save_resp)["response"][ScheduleIds.UPDATE_SIGNAL][
+      "data"
+  ]["schedule_id"]
+  saved_row = ScheduleRepository(db_session).get_by_id(saved_id)
+  assert saved_row is not None
+  assert saved_row.cadence == ScheduleCadence.CUSTOM.value
+  assert saved_row.cron_expression == "0 0 1 1 *"
+
+  # An out-of-range cron under DAILY surfaces a validation error, not a crash.
+  bad_resp = dash_http.fire(
+      dash_client,
+      save_dep,
+      {
+          f"{ScheduleIds.BTN_SAVE}.n_clicks": 2,
+          f"{ScheduleIds.STORE_EDIT_ID}.data": None,
+          f"{ScheduleIds.INPUT_NAME}.value": "Bad Hour Schedule",
+          f"{ScheduleIds.SELECT_AGENT}.value": str(seeded.agent_id),
+          f"{ScheduleIds.SELECT_SUITE}.value": str(seeded.suite_id),
+          f"{ScheduleIds.SEGMENT_CADENCE}.value": "DAILY",
+          f"{ScheduleIds.INPUT_CRON}.value": "0 99 * * *",
+          f"{ScheduleIds.SELECT_TIMEZONE}.value": "UTC",
+          f"{ScheduleIds.INPUT_CONCURRENCY}.value": 2,
+          f"{ScheduleIds.SWITCH_SUGGESTIONS}.checked": False,
+          f"{ScheduleIds.SWITCH_ENABLED}.checked": True,
+          "url.search": "",
+      },
+      changed=[f"{ScheduleIds.BTN_SAVE}.n_clicks"],
+  )
+  assert bad_resp.status_code == 200
+  bad_body = dash_http.body(bad_resp)["response"]
+  assert bad_body[ScheduleIds.MODAL_ERROR]["hide"] is False
+  callback_errors.assert_none()
