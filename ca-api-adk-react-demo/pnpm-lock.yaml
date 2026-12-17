@@ -71,13 +71,13 @@ importers:
     devDependencies:
       '@vitejs/plugin-react':
         specifier: ^5.1.2
-        version: 5.1.2(supports-color@7.2.0)(vite@7.3.7(@types/node@16.18.126))
+        version: 5.1.2(supports-color@7.2.0)(vite@7.3.8(@types/node@16.18.126))
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
       vite:
-        specifier: ^7.3.7
-        version: 7.3.7(@types/node@16.18.126)
+        specifier: ^7.3.8
+        version: 7.3.8(@types/node@16.18.126)
 
 packages:
 
@@ -1407,8 +1407,8 @@ packages:
     resolution: {integrity: sha512-+NYs2QeMWy+GWFOEm9xnn6HCDp0l7QBD7ml8zLUmJ+93Q5NF0NocErnwkTkXVFNiX3/fpC6afS8Dhb/gz7R7eg==}
     hasBin: true
 
-  vite@7.3.7:
-    resolution: {integrity: sha512-AHEzTORMbi7/7aXp7w7KZ5+DCUdSeLsJz0grY8xHpc9DHdYb0vQu6DqJfm2tOw3gDExNgPgnJTXxM6syYFHaCA==}
+  vite@7.3.8:
+    resolution: {integrity: sha512-3tTi78MAKhVk9h+YZVXMQ8POmneJuE97QUPAWtJghHzhH7BAyiqQOC2KZh1DWOsu/USB2cRXhznPByaabvYXfw==}
     engines: {node: ^20.19.0 || >=22.12.0}
     hasBin: true
     peerDependencies:
@@ -2181,7 +2181,7 @@ snapshots:
 
   '@types/stylis@4.2.5': {}
 
-  '@vitejs/plugin-react@5.1.2(supports-color@7.2.0)(vite@7.3.7(@types/node@16.18.126))':
+  '@vitejs/plugin-react@5.1.2(supports-color@7.2.0)(vite@7.3.8(@types/node@16.18.126))':
     dependencies:
       '@babel/core': 7.28.5(supports-color@7.2.0)
       '@babel/plugin-transform-react-jsx-self': 7.27.1(@babel/core@7.28.5(supports-color@7.2.0))
@@ -2189,7 +2189,7 @@ snapshots:
       '@rolldown/pluginutils': 1.0.0-beta.53
       '@types/babel__core': 7.20.5
       react-refresh: 0.18.0
-      vite: 7.3.7(@types/node@16.18.126)
+      vite: 7.3.8(@types/node@16.18.126)
     transitivePeerDependencies:
       - supports-color
 
@@ -2778,7 +2778,7 @@ snapshots:
 
   uuid@8.3.2: {}
 
-  vite@7.3.7(@types/node@16.18.126):
+  vite@7.3.8(@types/node@16.18.126):
     dependencies:
       esbuild: 0.28.2
       fdir: 6.5.0(picomatch@4.0.4)
